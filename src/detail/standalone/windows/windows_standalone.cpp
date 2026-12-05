@@ -546,6 +546,50 @@ void Window::adjustSize(uint32_t width, uint32_t height)
                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
 }
 
+::SIZE Window::frameSize()
+{
+  ::RECT rect{};
+  ::AdjustWindowRectExForDpi(&rect, static_cast<::DWORD>(::GetWindowLongPtrW(hwnd.get(), GWL_STYLE)),
+                             ::GetMenu(hwnd.get()) != nullptr,
+                             static_cast<::DWORD>(::GetWindowLongPtrW(hwnd.get(), GWL_EXSTYLE)), dpi);
+  return {rect.right - rect.left, rect.bottom - rect.top};
+}
+
+// adjustSize keeps the top-left corner, so a window that grows near the screen's edge, as a gui
+// asks for when it zooms, runs off it. If the size changed, the window is moved as little as it
+// takes to lie on its monitor's work area: pushed back from the right and the bottom, and, if
+// it is larger than the area, with its top-left corner and so its title bar in it. A window the
+// user left partly off the screen stays where it is as long as its size does.
+void Window::resizeOnWorkArea(uint32_t width, uint32_t height)
+{
+  const auto before{client};
+  adjustSize(width, height);
+  if (client.width == before.width && client.height == before.height) return;
+
+  ::MONITORINFO info{sizeof(::MONITORINFO)};
+  ::RECT frame{};
+  if (!::GetMonitorInfoW(::MonitorFromWindow(hwnd.get(), MONITOR_DEFAULTTONEAREST), &info) ||
+      !::GetWindowRect(hwnd.get(), &frame))
+    return;
+
+  // what is seen of the window: without the resize borders Windows draws invisibly around it
+  ::RECT visible{frame};
+  if (FAILED(
+          ::DwmGetWindowAttribute(hwnd.get(), DWMWA_EXTENDED_FRAME_BOUNDS, &visible, sizeof(visible))))
+    visible = frame;
+
+  const auto &work{info.rcWork};
+  ::LONG dx{0}, dy{0};
+  if (visible.right > work.right) dx = work.right - visible.right;
+  if (visible.bottom > work.bottom) dy = work.bottom - visible.bottom;
+  dx = std::max(dx, work.left - visible.left);
+  dy = std::max(dy, work.top - visible.top);
+  if (dx == 0 && dy == 0) return;
+
+  ::SetWindowPos(hwnd.get(), nullptr, frame.left + dx, frame.top + dy, 0, 0,
+                 SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE);
+}
+
 void Window::setPosition(Position position)
 {
   ::SetWindowPos(hwnd.get(), nullptr, position.x, position.y, position.width, position.height,
@@ -1253,6 +1297,15 @@ Plugin::Plugin(int nCmdShow) : showCommand{nCmdShow == SW_HIDE ? SW_SHOWNORMAL :
                  }
                }
 
+               // The splash is drawn for the window's size, and while it is up nothing else
+               // paints the window: the message loop runs once the plugin and its gui are made.
+               // So a new size, such as the gui's own, is painted now, with the splash in its
+               // middle; otherwise what was kept of the old one shows until the gui covers it.
+               if (splashUp && !(windowPos->flags & SWP_NOSIZE))
+               {
+                 ::RedrawWindow(msg.hwnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_UPDATENOW);
+               }
+
                // Only remember the restored (normal) geometry. Capturing while minimized or
                // maximized would persist the -32000 iconic sentinel and throw the window
                // off-screen on the next launch. GetWindowRect is the true screen rect (the
@@ -1266,6 +1319,76 @@ Plugin::Plugin(int nCmdShow) : showCommand{nCmdShow == SW_HIDE ? SW_SHOWNORMAL :
                  position.width = static_cast<uint32_t>(wr.right - wr.left);
                  position.height = static_cast<uint32_t>(wr.bottom - wr.top);
                }
+
+               return 0;
+             });
+
+  // A drag of the window's edge or corner gives the gui the size it would make, and the window
+  // takes the gui's answer (adjust_size), the edge opposite the one dragged staying where it
+  // is. So the window never becomes smaller than the gui, which would clip it, nor of a size
+  // the gui does not take - and the size the gui remembers is the window's.
+  message.on(
+      WM_SIZING,
+      [this](Message msg) -> ::LRESULT
+      {
+        if (!plugin.gui || !guiCreated || !plugin.gui->can_resize(plugin.plugin))
+          return ::DefWindowProcW(msg.hwnd, msg.msg, msg.wparam, msg.lparam);
+
+        auto rect{reinterpret_cast<::LPRECT>(msg.lparam)};
+        const auto frame{frameSize()};
+        const auto frameWidth{frame.cx}, frameHeight{frame.cy};
+
+        auto width{static_cast<uint32_t>(std::max(0L, (rect->right - rect->left) - frameWidth))};
+        auto height{static_cast<uint32_t>(std::max(0L, (rect->bottom - rect->top) - frameHeight))};
+        if (!plugin.gui->adjust_size(plugin.plugin, &width, &height)) return TRUE;
+
+        const auto outerWidth{static_cast<::LONG>(width) + frameWidth};
+        const auto outerHeight{static_cast<::LONG>(height) + frameHeight};
+        switch (msg.wparam)
+        {
+          case WMSZ_LEFT:
+          case WMSZ_TOPLEFT:
+          case WMSZ_BOTTOMLEFT:
+            rect->left = rect->right - outerWidth;
+            break;
+          default:
+            rect->right = rect->left + outerWidth;
+            break;
+        }
+        switch (msg.wparam)
+        {
+          case WMSZ_TOP:
+          case WMSZ_TOPLEFT:
+          case WMSZ_TOPRIGHT:
+            rect->top = rect->bottom - outerHeight;
+            break;
+          default:
+            rect->bottom = rect->top + outerHeight;
+            break;
+        }
+
+        return TRUE;
+      });
+
+  // The smallest window the gui takes, for whatever sizes the window without a drag of its
+  // edge: a snap to half or a quarter of the screen keeps to this minimum, and does not ask
+  // WM_SIZING. The gui's adjust_size gives it as its answer to the smallest size, 1 x 1.
+  message.on(WM_GETMINMAXINFO,
+             [this](Message msg) -> ::LRESULT
+             {
+               if (!plugin.gui || !guiCreated || !plugin.gui->can_resize(plugin.plugin))
+                 return ::DefWindowProcW(msg.hwnd, msg.msg, msg.wparam, msg.lparam);
+
+               uint32_t width{1}, height{1};
+               if (!plugin.gui->adjust_size(plugin.plugin, &width, &height))
+                 return ::DefWindowProcW(msg.hwnd, msg.msg, msg.wparam, msg.lparam);
+
+               const auto frame{frameSize()};
+               auto info{reinterpret_cast<::LPMINMAXINFO>(msg.lparam)};
+               info->ptMinTrackSize.x =
+                   std::max(info->ptMinTrackSize.x, static_cast<::LONG>(width) + frame.cx);
+               info->ptMinTrackSize.y =
+                   std::max(info->ptMinTrackSize.y, static_cast<::LONG>(height) + frame.cy);
 
                return 0;
              });
@@ -1503,6 +1626,13 @@ Plugin::Plugin(int nCmdShow) : showCommand{nCmdShow == SW_HIDE ? SW_SHOWNORMAL :
           case Settings::Identifier::AudioInput:
             if (code == CBN_SELCHANGE)
             {
+              // under asio the input follows the output's driver, staying on if it was
+              if (id == Settings::Identifier::AudioOutput && sah->audioSharesOneDevice())
+              {
+                const auto out{shownOutput()};
+                const auto outId{out ? settings.outDevices[*out].id : std::string{}};
+                refreshDevices(outId, outId, shownInput().has_value());
+              }
               // the same channels on the other device, where it has them
               refreshChannelChoices(shownChannels(false).first, shownChannels(true).first);
               refreshSampleRates(shownSampleRate());
@@ -1518,11 +1648,7 @@ Plugin::Plugin(int nCmdShow) : showCommand{nCmdShow == SW_HIDE ? SW_SHOWNORMAL :
             break;
 
           case Settings::Identifier::AudioSamplerate:
-            if (code == CBN_SELCHANGE)
-            {
-              refreshBufferSizeTitles();
-              applyShownAudio();
-            }
+            if (code == CBN_SELCHANGE) applyShownAudio();
             break;
 
           case Settings::Identifier::AudioBuffersize:
@@ -2048,14 +2174,16 @@ void Plugin::attach(std::shared_ptr<Clap::Plugin> clapPlugin)
       plugin.gui->get_size(plugin.plugin, &pluginSize.width, &pluginSize.height);
       log("{}, {}", pluginSize.width, pluginSize.height);
 
-      adjustSize(pluginSize.width, pluginSize.height);
+      resizeOnWorkArea(pluginSize.width, pluginSize.height);
 
       clap_window clapWindow{CLAP_WINDOW_API_WIN32, static_cast<void *>(hwnd.get())};
       plugin.gui->set_parent(plugin.plugin, &clapWindow);
 
-      // the gui is over it now; and a window already up shows the gui here, where one that is
-      // not does so when it comes up (WM_WINDOWPOSCHANGED)
+      // the gui is over it now, and wherever it does not cover the window, the background
+      // alone is painted from the next paint on; a window already up shows the gui here, where
+      // one that is not does so when it comes up (WM_WINDOWPOSCHANGED)
       splashUp = false;
+      ::InvalidateRect(hwnd.get(), nullptr, true);
       if (isVisible()) plugin.gui->show(plugin.plugin);
     }
   }
@@ -2071,7 +2199,7 @@ void Plugin::attach(std::shared_ptr<Clap::Plugin> clapPlugin)
     if (placement.showCmd != SW_MAXIMIZE && placement.showCmd != SW_SHOWMINIMIZED &&
         !::IsIconic(hwnd.get()))
     {
-      adjustSize(width, height);
+      resizeOnWorkArea(width, height);
     }
 
     return true;
@@ -2164,8 +2292,8 @@ void Plugin::createSettingsControls()
   // in tab order
   settings.heading.create(WC_STATICW, "", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, Id::Static, parent);
 
-  label(settings.apiLabel, "Audio API:");
-  settings.api.create("Audio API", Id::AudioApi, parent);
+  label(settings.apiLabel, "Engine:");
+  settings.api.create("Engine", Id::AudioApi, parent);
   label(settings.outputLabel, "Output:");
   settings.output.create("Output", Id::AudioOutput, parent);
   label(settings.outputChannelsLabel, "Output Channels:");
@@ -2377,6 +2505,24 @@ void Plugin::refreshDevices(const std::string &outputId, const std::string &inpu
   }
   settings.output.set(selected);
 
+  // under asio one driver is both, so there is one menu, the driver's, and the input is
+  // that driver's wherever it has one; any other driver would fail to open with it
+  const bool oneDriver{sah->audioSharesOneDevice()};
+  settings.outputLabel.setText(oneDriver ? "Driver:" : "Output:");
+  settings.inputLabel.setVisible(!oneDriver);
+  settings.input.setVisible(!oneDriver);
+
+  std::string shownInputId{inputId};
+  if (oneDriver)
+  {
+    useInput = true;
+    shownInputId = selected >= 0 ? settings.outDevices[static_cast<size_t>(selected)].id : std::string{};
+    auto &devices{settings.inDevices};
+    devices.erase(std::remove_if(devices.begin(), devices.end(),
+                                 [&](const AudioDevice &device) { return device.id != shownInputId; }),
+                  devices.end());
+  }
+
   settings.input.reset();
   settings.input.add("No Input");
   selected = 0;
@@ -2384,7 +2530,7 @@ void Plugin::refreshDevices(const std::string &outputId, const std::string &inpu
   for (size_t i = 0; i < settings.inDevices.size(); ++i)
   {
     settings.input.add(inTitles[i]);
-    if (useInput && settings.inDevices[i].id == inputId) selected = static_cast<int>(i + 1);
+    if (useInput && settings.inDevices[i].id == shownInputId) selected = static_cast<int>(i + 1);
   }
   settings.input.set(selected);
 }
@@ -2533,7 +2679,8 @@ void Plugin::refreshSampleRates(int32_t preferred)
 }
 
 // the sizes both selected devices accept, from the standalone's list; selects the
-// preferred size, or the largest below it, or the smallest there is
+// preferred size, or the largest below it, or the smallest there is. each size is shown
+// in samples only, "256": what it comes to in time is the latency note's
 void Plugin::refreshBufferSizes(uint32_t preferred)
 {
   const auto out{shownOutput()};
@@ -2553,37 +2700,21 @@ void Plugin::refreshBufferSizes(uint32_t preferred)
 
   settings.bufferSizesShown = sizes;
 
+  settings.bufferSize.reset();
   int selected{sizes.empty() ? -1 : 0};
   for (size_t i = 0; i < sizes.size(); ++i)
   {
+    settings.bufferSize.add(std::to_string(sizes[i]));
     if (sizes[i] <= preferred) selected = static_cast<int>(i);
   }
-
-  refreshBufferSizeTitles();
   settings.bufferSize.set(selected);
 }
 
-// each size with how long it lasts at the selected rate, "256 (5.8 ms)"
-void Plugin::refreshBufferSizeTitles()
-{
-  const auto selected{settings.bufferSize.get()};
-  const auto rate{shownSampleRate()};
-
-  settings.bufferSize.reset();
-  for (auto frames : settings.bufferSizesShown)
-  {
-    settings.bufferSize.add(
-        rate > 0 ? fmt::format("{} ({:.1f} ms)", frames,
-                               1000.0 * static_cast<double>(frames) / static_cast<double>(rate))
-                 : std::to_string(frames));
-  }
-  settings.bufferSize.set(static_cast<int>(selected));
-}
-
-// the latencies the running stream's devices report, beside the buffer size and not added
-// to it: they are the device's and the driver's, which no buffer size changes. shown only
-// while the window shows what runs - another device, rate or size would have others - and
-// only what the backend could tell
+// beside the buffer size, the running stream's whole latency: input device, the blocks
+// and output device added up (latencyReadoutOf), "Latency: 27.4 ms round trip", or
+// "Latency: 18.5 ms output" with no input open. shown only while the window shows what
+// runs - another device, rate or size would have another. a device latency the backend
+// could not tell makes it "Latency: \u2265 5.8 ms output (device latency unknown)"
 void Plugin::refreshLatencyNote()
 {
   const auto out{shownOutput()};
@@ -2605,13 +2736,14 @@ void Plugin::refreshLatencyNote()
   std::string text;
   if (asRunning)
   {
-    auto ms = [&stream](uint32_t frames)
-    { return fmt::format("{:.1f} ms", 1000.0 * frames / static_cast<double>(stream.sampleRate)); };
-    if (in && stream.inputLatency > 0) text = "in " + ms(stream.inputLatency);
-    if (stream.outputLatency > 0) text += (text.empty() ? "out " : ", out ") + ms(stream.outputLatency);
+    const auto readout{latencyReadoutOf(stream)};
+    text = fmt::format("Latency: {}{:.1f} ms {}{}", readout.atLeast() ? "\u2265 " : "",
+                       millisecondsOf(readout.total, stream.sampleRate),
+                       readout.roundTrip ? "round trip" : "output",
+                       readout.atLeast() ? " (device latency unknown)" : "");
   }
 
-  settings.latencyNote.setText(text.empty() ? std::string{} : "Latency: " + text);
+  settings.latencyNote.setText(text);
   settings.latencyNote.setVisible(!text.empty());
 }
 
@@ -2631,7 +2763,7 @@ void Plugin::refreshInputNote()
         "while it is open.";
     settings.inputNoteCaution = true;
   }
-  else if (!in && sah->numAudioInputs > 0)
+  else if (!in && sah->numAudioInputs > 0 && !sah->audioSharesOneDevice())
   {
     auto [input, output, rate] = sah->getDefaultAudioInOutSampleRate();
     const auto *device{sah->findDevice(input)};
@@ -2841,16 +2973,12 @@ void Plugin::layoutSettings()
   comboRow(settings.inputChannelsLabel, settings.inputChannels, width);
   noteRow(settings.inputNote);
   comboRow(settings.sampleRateLabel, settings.sampleRate, px(smallControlWidth));
+  comboRow(settings.bufferSizeLabel, settings.bufferSize, px(smallControlWidth));
+  // the latency on a line of its own, under the size it follows
+  if (settings.latencyNote.visible)
   {
-    const int rowTop{y};
-    comboRow(settings.bufferSizeLabel, settings.bufferSize, px(smallControlWidth));
-    if (settings.latencyNote.visible)
-    {
-      const int noteX{controlX + px(smallControlWidth) + px(columnSpacing)};
-      const int rowHeight{y - px(rowSpacing) - rowTop};
-      settings.latencyNote.setPosition(noteX, rowTop + (rowHeight - lineHeight) / 2, right - noteX,
-                                       lineHeight);
-    }
+    settings.latencyNote.setPosition(controlX, y, width, lineHeight);
+    y += lineHeight + px(rowSpacing);
   }
 
   settings.resetToDefault.setPosition(controlX, y, buttonWidth(settings.resetToDefault),
@@ -3034,7 +3162,11 @@ void Plugin::applyShownAudio()
   {
     if (openShownAudio())
     {
-      // the size the device granted, which a driver may have chosen itself
+      // the rate and the size the device granted, which a driver may have chosen itself:
+      // the sizes' lengths are at the rate the stream runs at
+      if (sah->currentStream.sampleRate > 0 &&
+          shownSampleRate() != static_cast<int32_t>(sah->currentStream.sampleRate))
+        refreshSampleRates(static_cast<int32_t>(sah->currentStream.sampleRate));
       refreshBufferSizes(sah->currentBufferSize);
     }
     else

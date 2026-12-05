@@ -150,6 +150,10 @@ struct Window
   bool isVisible();
 
   void adjustSize(uint32_t width, uint32_t height);
+  // what the window's frame adds to its client, at its style and dpi
+  ::SIZE frameSize();
+  // adjustSize, and a window whose size that changed kept on its monitor's work area
+  void resizeOnWorkArea(uint32_t width, uint32_t height);
   void setPosition(Position position);
   void setStyle(::LONG_PTR style);
 
@@ -449,7 +453,6 @@ struct Plugin final : public Window
   void devicesChanged();
   void refreshSampleRates(int32_t preferred);
   void refreshBufferSizes(uint32_t preferred);
-  void refreshBufferSizeTitles();
   // the channel menus for the shown devices, selecting the choice that starts at these
   // channels (0-based), or the first; the input's row only while there is an input
   void refreshChannelChoices(uint32_t outputFirst, uint32_t inputFirst);

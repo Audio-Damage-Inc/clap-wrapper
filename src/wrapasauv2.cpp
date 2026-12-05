@@ -907,6 +907,31 @@ void WrapAsAUV2::SetBypassEffect(bool bypass)
   }
 }
 
+// as vst3 does for kOffline and auv3 for renderingOffline; logic sets it around a bounce
+void WrapAsAUV2::applyRenderMode()
+{
+  if (!_plugin || !_plugin->_ext._render) return;
+
+  auto *render = _plugin->_ext._render;
+  auto *plugin = _plugin->_plugin;
+
+  // render.set is [main-thread], and a host sets the property from wherever it is
+  auto guarantee_mainthread = _plugin->AlwaysMainThread();
+
+  auto mode = _offlineRender ? CLAP_RENDER_OFFLINE : CLAP_RENDER_REALTIME;
+  if (mode == CLAP_RENDER_OFFLINE && render->has_hard_realtime_requirement(plugin))
+  {
+    // the property cannot be refused, so the plugin simply stays in real time
+    LOGDETAIL("[clap-wrapper] auv2: hard realtime requirement, staying in realtime render");
+    mode = CLAP_RENDER_REALTIME;
+  }
+
+  if (!render->set(plugin, mode))
+  {
+    LOGDETAIL("[clap-wrapper] auv2: plugin refused render mode {}", (int)mode);
+  }
+}
+
 OSStatus WrapAsAUV2::CopyClumpName(AudioUnitScope inScope, UInt32 inClumpID, UInt32 inDesiredNameLength,
                                    CFStringRef *outClumpName)
 {
@@ -955,29 +980,17 @@ void WrapAsAUV2::Cleanup()
 {
   LOGINFO("[clap-wrapper] Cleaning up Plugin");
   auto guarantee_mainthread = _plugin->AlwaysMainThread();
-  // The editor is AppKit's, so it is destroyed here on the main thread only. A
-  // host may uninitialize from another thread (an out-of-process AU host does
-  // when its application quits); removing the view there throws in AppKit. Nor
-  // can this wait for the main thread: the SDK holds _mainThreadMutex across
-  // this call and the view takes it there. The editor stays open - a plugin
-  // that is not active may keep its GUI - until its view goes or the instance
-  // is destroyed, which both close it on the main thread.
-  if (this->_uiIsOpened && !auv2shared_mm_is_main_thread())
+  // An open editor stays open: a plugin that is not active may keep its GUI,
+  // and a host uninitializes to change the sample rate or the maximum frames
+  // per slice (the SDK refuses both while initialized), with the editor in
+  // front of the user. Nothing creates the GUI again on Initialize(), so
+  // destroying it here left the host's window blank until it was reopened.
+  // The editor closes when its view goes or the instance is destroyed, both on
+  // the main thread (an out-of-process AU host may uninitialize from another
+  // thread, where removing the view would throw in AppKit).
+  if (this->_uiIsOpened)
   {
-    LOGINFO("[clap-wrapper] UI still open, uninitialized off the main thread: left to its view");
-  }
-  else if (this->_uiIsOpened)
-  {
-    LOGINFO("[clap-wrapper] !! UI still open, destroying UI and disconnecting view");
-    if (_uiconn._canary)
-    {
-      *_uiconn._canary = 0;       // reset the canary
-      _uiconn._canary = nullptr;  // and disconnect it
-      if (_plugin->_plugin && _plugin->_ext._gui)
-      {
-        this->_uiconn._destroyWindow();
-      }
-    }
+    LOGINFO("[clap-wrapper] UI still open on uninitialize: left to its view");
   }
   deactivateCLAP();
   releaseHostMIDIOutput();
@@ -1041,6 +1054,10 @@ OSStatus WrapAsAUV2::GetPropertyInfo(AudioUnitPropertyID inID, AudioUnitScope in
         // showing a bypassed effect that is still processing. Refusing it
         // sends the host to its own way of bypassing an insert.
         if (_bypassParamID == CLAP_INVALID_ID) return kAudioUnitErr_InvalidProperty;
+        outWritable = true;
+        outDataSize = sizeof(UInt32);
+        return noErr;
+      case kAudioUnitProperty_OfflineRender:
         outWritable = true;
         outDataSize = sizeof(UInt32);
         return noErr;
@@ -1163,6 +1180,9 @@ OSStatus WrapAsAUV2::GetProperty(AudioUnitPropertyID inID, AudioUnitScope inScop
       case kAudioUnitProperty_BypassEffect:
         LOGDETAIL("[clap-wrapper] auv2: host read BypassEffect={}", IsBypassEffect() ? 1 : 0);
         *static_cast<UInt32 *>(outData) = (IsBypassEffect() ? 1 : 0);  // NOLINT
+        return noErr;
+      case kAudioUnitProperty_OfflineRender:
+        *static_cast<UInt32 *>(outData) = (_offlineRender ? 1 : 0);
         return noErr;
         //    case kAudioUnitProperty_InPlaceProcessing:
         //      *static_cast<UInt32*>(outData) = (mProcessesInPlace ? 1 : 0); // NOLINT
@@ -1334,6 +1354,19 @@ OSStatus WrapAsAUV2::SetProperty(AudioUnitPropertyID inID, AudioUnitScope inScop
       //      mProcessesInPlace = *static_cast<const UInt32*>(inData) != 0;
       //      return noErr;
       break;
+      case kAudioUnitProperty_OfflineRender:
+      {
+        if (inDataSize < sizeof(UInt32)) return kAudioUnitErr_InvalidPropertyValue;
+        const bool offline = *static_cast<const UInt32 *>(inData) != 0;
+        LOGDETAIL("[clap-wrapper] auv2: host set OfflineRender={} (was {})", offline ? 1 : 0,
+                  _offlineRender ? 1 : 0);
+        if (offline != _offlineRender)
+        {
+          _offlineRender = offline;
+          applyRenderMode();
+        }
+        return noErr;
+      }
       case kAudioUnitProperty_MIDIOutputCallbackInfo:
         // this is actually read only
         return noErr;
@@ -1656,6 +1689,9 @@ bool WrapAsAUV2::activateCLAP()
     auto minSampleFrames = (maxSampleFrames >= 16) ? 16 : 1;
     _plugin->setBlockSizes(minSampleFrames, maxSampleFrames);
     _plugin->setSampleRate(Output(0).GetStreamFormat().mSampleRate);
+
+    // set whenever the host changes it; once more here for a plugin that only reads it at activation
+    applyRenderMode();
 
     // How long onIdle() waits before it decides the host has stopped rendering.
     // A fixed number of ticks cannot work: at 4096 frames and 44.1kHz a block is
@@ -2334,7 +2370,7 @@ OSStatus WrapAsAUV2::SaveState(CFPropertyListRef *ptPList)
 {
   if (!ptPList) return kAudioUnitErr_InvalidParameter;
 
-  if (!IsInitialized()) return kAudioUnitErr_Uninitialized;
+  if (!_plugin) return kAudioUnitErr_Uninitialized;
 
   auto guarantee_mainthread = _plugin->AlwaysMainThread();
 
@@ -2406,7 +2442,14 @@ OSStatus WrapAsAUV2::RestoreState(CFPropertyListRef plist)
 {
   if (!plist) return kAudioUnitErr_InvalidParameter;
 
-  if (!IsInitialized()) return kAudioUnitErr_Uninitialized;
+  if (!_plugin) return kAudioUnitErr_Uninitialized;
+
+  auto guarantee_mainthread = _plugin->AlwaysMainThread();
+
+  if (!_plugin->_ext._state)
+  {
+    return AUBase::RestoreState(plist);
+  }
 
   CFDictionaryRef tDict = CFDictionaryRef(plist);
 
