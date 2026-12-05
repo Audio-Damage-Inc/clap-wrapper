@@ -5,13 +5,13 @@ namespace Clap::AUv2
 {
 
 Parameter::Parameter(const clap_plugin_t *plugin, const clap_plugin_params_t *clap_param_ext,
-                     const clap_param_info_t &clap_param)
+                     const clap_plugin_auv2_meta_params_t *meta_ext, const clap_param_info_t &clap_param)
 {
-  updateInfo(plugin, clap_param_ext, clap_param);
+  updateInfo(plugin, clap_param_ext, meta_ext, clap_param);
 }
 
 void Parameter::updateInfo(const clap_plugin_t *plugin, const clap_plugin_params_t *clap_param_ext,
-                           const clap_param_info_t &i)
+                           const clap_plugin_auv2_meta_params_t *meta_ext, const clap_param_info_t &i)
 {
   if (_cfstring)
   {
@@ -53,6 +53,9 @@ void Parameter::updateInfo(const clap_plugin_t *plugin, const clap_plugin_params
 
   // we need this, otherwise hosts may quantize the parameter to 100 steps
   flags |= kAudioUnitParameterFlag_IsHighResolution;
+
+  // a parameter that moves others; see CLAP_PLUGIN_AUV2_META_PARAMS
+  if (meta_ext && meta_ext->is_meta(plugin, info.id)) flags |= kAudioUnitParameterFlag_IsGlobalMeta;
 
   // checking if the parameter supports the conversion of its value to text
 

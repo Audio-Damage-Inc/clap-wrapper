@@ -63,7 +63,8 @@ struct GroupNode
   }
 };
 
-ParameterTreeResult createParameterTree(const clap_plugin_t *plugin, const clap_plugin_params_t *params)
+ParameterTreeResult createParameterTree(const clap_plugin_t *plugin, const clap_plugin_params_t *params,
+                                        const clap_plugin_auv2_meta_params_t *meta)
 {
   if (!params) return
     {
@@ -114,6 +115,9 @@ ParameterTreeResult createParameterTree(const clap_plugin_t *plugin, const clap_
     {
       flags |= kAudioUnitParameterFlag_IsWritable;
     }
+
+    // a parameter that moves others; see CLAP_PLUGIN_AUV2_META_PARAMS
+    if (meta && meta->is_meta(plugin, info.id)) flags |= kAudioUnitParameterFlag_IsGlobalMeta;
 
     if (isStepped)
     {

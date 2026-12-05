@@ -15,6 +15,7 @@
  */
 
 #include <clap/clap.h>
+#include "clapwrapper/auv2.h"
 
 #ifdef __GNUC__
 #pragma GCC diagnostic push
@@ -35,7 +36,7 @@ class Parameter
 {
  public:
   Parameter(const clap_plugin_t *plugin, const clap_plugin_params_t *clap_param_ext,
-            const clap_param_info_t &clap_param);
+            const clap_plugin_auv2_meta_params_t *meta_ext, const clap_param_info_t &clap_param);
   ~Parameter();
   const clap_param_info_t &info() const
   {
@@ -55,7 +56,7 @@ class Parameter
   }
 
   void updateInfo(const clap_plugin_t *plugin, const clap_plugin_params_t *clap_param_ext,
-                  const clap_param_info_t &i);
+                  const clap_plugin_auv2_meta_params_t *meta_ext, const clap_param_info_t &i);
 
  private:
   clap_param_info_t _info;

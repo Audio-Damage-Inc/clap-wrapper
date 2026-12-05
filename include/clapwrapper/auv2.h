@@ -140,6 +140,25 @@ extern "C"
     bool(CLAP_ABI *get_param_order)(const clap_plugin_t *plugin, size_t *order, size_t param_count);
   } clap_plugin_auv2_param_ordering_t;
 
+  // A parameter that moves other parameters -- a macro, a knob that slides two
+  // others along together -- is a meta parameter to an AudioUnit host, which
+  // learns it from kAudioUnitParameterFlag_IsGlobalMeta: changing this one may
+  // change any number of others. CLAP has no such flag, so a plugin names its
+  // meta parameters here and the wrapper sets the flag on them, in the AUv2
+  // and the AUv3.
+  //
+  // The parameters a meta parameter moves are reported the usual way, as
+  // CLAP_EVENT_PARAM_VALUE events from the plugin. The flag only tells the host
+  // to expect them.
+  static const CLAP_CONSTEXPR char CLAP_PLUGIN_AUV2_META_PARAMS[] = "clap.plugin-auv2-meta-params/0";
+
+  typedef struct clap_plugin_auv2_meta_params
+  {
+    // true if changing the parameter `param_id` changes others.
+    // Asked alongside clap_plugin_params.get_info, on the same thread.
+    bool(CLAP_ABI *is_meta)(const clap_plugin_t *plugin, clap_id param_id);
+  } clap_plugin_auv2_meta_params_t;
+
 #ifdef __cplusplus
 }
 #endif

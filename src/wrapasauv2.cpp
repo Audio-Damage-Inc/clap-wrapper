@@ -633,12 +633,12 @@ void WrapAsAUV2::setupParameters(const clap_plugin_t *plugin, const clap_plugin_
           {
             // creating the mapping object and insert it into the tree
             // this will also create Clumps if necessary
-            _parametertree[paraminfo.id] =
-                std::make_unique<Clap::AUv2::Parameter>(_plugin->_plugin, p, paraminfo);
+            _parametertree[paraminfo.id] = std::make_unique<Clap::AUv2::Parameter>(
+                _plugin->_plugin, p, _plugin->_ext._auv2_meta_params, paraminfo);
           }
           else
           {
-            piter->second->updateInfo(_plugin->_plugin, p, paraminfo);
+            piter->second->updateInfo(_plugin->_plugin, p, _plugin->_ext._auv2_meta_params, paraminfo);
           }
           // Assign the clump id here rather than leaving it to GetParameterInfo,
           // so that the ids follow parameter order and are settled before the

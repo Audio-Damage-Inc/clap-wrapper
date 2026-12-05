@@ -14,6 +14,7 @@
 
 #import <AudioToolbox/AudioToolbox.h>
 #include <clap/clap.h>
+#include "clapwrapper/auv2.h"
 #include <memory>
 
 namespace Clap::AUv3
@@ -30,6 +31,8 @@ struct ParameterTreeResult
 // The callbacks (implementorValueObserver, implementorValueProvider, etc.)
 // are wired to the provided plugin and params extension.
 // Also detects the CLAP_PARAM_IS_BYPASS parameter and returns its ID.
-ParameterTreeResult createParameterTree(const clap_plugin_t *plugin, const clap_plugin_params_t *params);
+// meta, when the plugin has it, names the parameters flagged IsGlobalMeta.
+ParameterTreeResult createParameterTree(const clap_plugin_t *plugin, const clap_plugin_params_t *params,
+                                        const clap_plugin_auv2_meta_params_t *meta);
 
 }  // namespace Clap::AUv3

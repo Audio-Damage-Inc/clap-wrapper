@@ -702,7 +702,8 @@ class AUv3ImplDetail : public Clap::IHost, public Clap::IAutomation, public os::
 
   void setupParameters(const clap_plugin_t *plugin, const clap_plugin_params_t *params) override
   {
-    auto result = Clap::AUv3::createParameterTree(plugin, params);
+    auto result = Clap::AUv3::createParameterTree(plugin, params,
+                                                  _plugin ? _plugin->_ext._auv2_meta_params : nullptr);
     _parameterTree = result.tree;
     _bypassParamId = result.bypassParamId;
 
@@ -745,7 +746,7 @@ class AUv3ImplDetail : public Clap::IHost, public Clap::IAutomation, public os::
     if (flags & (CLAP_PARAM_RESCAN_ALL | CLAP_PARAM_RESCAN_INFO))
     {
       // AUParameter properties (name, range, flags) are immutable — rebuild the entire tree.
-      auto rescanResult = Clap::AUv3::createParameterTree(plug, params);
+      auto rescanResult = Clap::AUv3::createParameterTree(plug, params, _plugin->_ext._auv2_meta_params);
       _parameterTree = rescanResult.tree;
       _bypassParamId = rescanResult.bypassParamId;
 

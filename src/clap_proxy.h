@@ -152,6 +152,7 @@ struct ClapPluginExtensions
   const clap_ara_plugin_extension_t *_ara = nullptr;
   const clap_plugin_gain_adjustment_metering_t *_gainreduc = nullptr;
   const clap_plugin_auv2_param_ordering_t *_auv2_param_ordering = nullptr;
+  const clap_plugin_auv2_meta_params_t *_auv2_meta_params = nullptr;
   const clap_plugin_preset_load_t *_preset_load = nullptr;
   // an AUv3 host's overview is read from these
   const clap_plugin_remote_controls_t *_remote_controls = nullptr;
