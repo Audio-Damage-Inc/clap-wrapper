@@ -1015,7 +1015,9 @@ Float64 WrapAsAUV2::GetLatency()
 
 Float64 WrapAsAUV2::GetTailTime()
 {
-  if (_plugin && _plugin->_ext._tail)
+  // clap.tail is in samples: before activate() the plugin has no sample rate
+  // to count them at, so, as in the VST3 wrapper, it is asked only while active.
+  if (_plugin && _plugin->_ext._tail && _clapActive)
   {
     auto samplerate = this->GetStreamFormat(kAudioUnitScope_Output, 0).mSampleRate;
     auto tailtime_in_samples = (double)(_plugin->_ext._tail->get(_plugin->_plugin));
@@ -1024,6 +1026,13 @@ Float64 WrapAsAUV2::GetTailTime()
     return tailtime;
   }
   return 0.0;
+}
+
+bool WrapAsAUV2::SupportsTail()
+{
+  // AUBase answers kAudioUnitProperty_TailTime only when this is true, so a
+  // plugin with clap.tail has its tail reported to the host.
+  return _plugin && _plugin->_ext._tail;
 }
 
 OSStatus WrapAsAUV2::GetPropertyInfo(AudioUnitPropertyID inID, AudioUnitScope inScope,

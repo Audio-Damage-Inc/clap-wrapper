@@ -389,10 +389,7 @@ class WrapAsAUV2 : public ausdk::AUBase,
   // latency/tailtime/processing
   virtual Float64 GetLatency() override;
   virtual Float64 GetTailTime() override;
-  virtual bool SupportsTail() override
-  {
-    return false;
-  }
+  virtual bool SupportsTail() override;
 
   bool StreamFormatWritable(AudioUnitScope, AudioUnitElement) override
   {
